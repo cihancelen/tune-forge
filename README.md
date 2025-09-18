@@ -33,7 +33,28 @@ Bu proje Cargo workspace kullanarak modüler bir yapıda organize edilmiştir:
 - **Documentation**: OpenAPI (utoipa)
 - **Observability**: tracing, tower-http
 
-## Kurulum
+## Hızlı Başlangıç 🚀
+
+### Tek Komutla Başlatma
+
+Uygulamayı tek komutla başlatmak için:
+
+```bash
+# Detaylı başlatma scripti (önerilen)
+./start.sh
+
+# Veya hızlı başlatma
+./quick-start.sh
+```
+
+Bu scriptler:
+- ✅ Gerekli araçları kontrol eder
+- ✅ Environment dosyasını oluşturur
+- ✅ Tüm servisleri başlatır
+- ✅ Servislerin hazır olmasını bekler
+- ✅ Kullanım bilgilerini gösterir
+
+## Manuel Kurulum
 
 ### Gereksinimler
 
