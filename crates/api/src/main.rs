@@ -92,6 +92,7 @@ async fn main() -> anyhow::Result<()> {
         );
 
     let listener = tokio::net::TcpListener::bind("0.0.0.0:3000").await?;
+    tracing::info!("Server starting...");
     tracing::info!("Server running on http://0.0.0.0:3000");
     tracing::info!("API documentation available at http://0.0.0.0:3000/docs");
     
