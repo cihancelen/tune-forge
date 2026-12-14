@@ -176,10 +176,6 @@ impl SoundProjectBuilder {
             return Err(AppError::validation("BPM must be between 60 and 200"));
         }
         
-        if self.tracks.is_empty() {
-            return Err(AppError::validation("Project must have at least one track"));
-        }
-        
         if self.title.trim().is_empty() {
             return Err(AppError::validation("Title cannot be empty"));
         }
@@ -193,6 +189,7 @@ impl SoundProjectBuilder {
             time_signature: self.time_signature,
             is_public: self.is_public,
             parent_project_id: None,
+            like_count: 0,
             created_at: time::OffsetDateTime::now_utc(),
         })
     }
@@ -204,6 +201,7 @@ pub struct PresetBuilder {
     category: String,
     data_json: Value,
     price_cents: u32,
+    is_listed: bool,
 }
 
 impl PresetBuilder {
@@ -213,6 +211,7 @@ impl PresetBuilder {
             category,
             data_json: Value::Object(serde_json::Map::new()),
             price_cents: 0,
+            is_listed: false,
         }
     }
     
@@ -223,6 +222,11 @@ impl PresetBuilder {
     
     pub fn price_cents(mut self, price_cents: u32) -> Self {
         self.price_cents = price_cents;
+        self
+    }
+    
+    pub fn is_listed(mut self, is_listed: bool) -> Self {
+        self.is_listed = is_listed;
         self
     }
     
@@ -242,7 +246,7 @@ impl PresetBuilder {
             category: self.category,
             data_json: self.data_json,
             price_cents: self.price_cents,
-            is_listed: false,
+            is_listed: self.is_listed,
             created_at: time::OffsetDateTime::now_utc(),
         })
     }

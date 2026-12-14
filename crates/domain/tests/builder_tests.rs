@@ -1,6 +1,5 @@
 #[cfg(test)]
 mod tests {
-    use super::*;
     use domain::builders::*;
     use domain::entities::*;
     use serde_json::json;
@@ -116,7 +115,8 @@ mod tests {
             .bpm(120)
             .build();
         
-        assert!(project.is_err()); // Must have at least one track
+        // Tracks are added after the project is created, so an empty project is valid
+        assert!(project.is_ok());
     }
 
     #[test]

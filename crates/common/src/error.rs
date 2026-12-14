@@ -2,72 +2,57 @@ use thiserror::Error;
 
 #[derive(Error, Debug)]
 pub enum AppError {
+    #[error("Validation error: {0}")]
+    Validation(String),
+
+    #[error("Authentication error: {0}")]
+    Authentication(String),
+
+    #[error("Authorization error: {0}")]
+    Authorization(String),
+
+    #[error("Not found: {0}")]
+    NotFound(String),
+
+    #[error("Conflict: {0}")]
+    Conflict(String),
+
     #[error("Database error: {0}")]
-    Database(#[from] sqlx::Error),
-    
-    #[error("JWT error: {0}")]
-    Jwt(#[from] jsonwebtoken::errors::Error),
-    
-    #[error("Argon2 error: {0}")]
-    Argon2(#[from] argon2::Error),
-    
-    #[error("AWS S3 error: {0}")]
-    S3(#[from] aws_sdk_s3::Error),
-    
-    #[error("Stripe error: {0}")]
-    Stripe(#[from] stripe::StripeError),
-    
-    #[error("Configuration error: {0}")]
-    Config(#[from] config::ConfigError),
-    
-    #[error("IO error: {0}")]
-    Io(#[from] std::io::Error),
-    
-    #[error("Validation error: {message}")]
-    Validation { message: String },
-    
-    #[error("Authentication error: {message}")]
-    Authentication { message: String },
-    
-    #[error("Authorization error: {message}")]
-    Authorization { message: String },
-    
-    #[error("Not found: {resource}")]
-    NotFound { resource: String },
-    
-    #[error("Internal server error: {message}")]
-    Internal { message: String },
+    Database(String),
+
+    #[error("Storage error: {0}")]
+    Storage(String),
+
+    #[error("Payment error: {0}")]
+    Payment(String),
+
+    #[error("Internal server error: {0}")]
+    Internal(String),
 }
 
 impl AppError {
     pub fn validation(message: impl Into<String>) -> Self {
-        Self::Validation {
-            message: message.into(),
-        }
+        Self::Validation(message.into())
     }
-    
+
     pub fn authentication(message: impl Into<String>) -> Self {
-        Self::Authentication {
-            message: message.into(),
-        }
+        Self::Authentication(message.into())
     }
-    
+
     pub fn authorization(message: impl Into<String>) -> Self {
-        Self::Authorization {
-            message: message.into(),
-        }
+        Self::Authorization(message.into())
     }
-    
+
     pub fn not_found(resource: impl Into<String>) -> Self {
-        Self::NotFound {
-            resource: resource.into(),
-        }
+        Self::NotFound(resource.into())
     }
-    
+
+    pub fn conflict(message: impl Into<String>) -> Self {
+        Self::Conflict(message.into())
+    }
+
     pub fn internal(message: impl Into<String>) -> Self {
-        Self::Internal {
-            message: message.into(),
-        }
+        Self::Internal(message.into())
     }
 }
 
