@@ -1,20 +1,24 @@
-use axum::{
-    extract::{Path, State},
-    http::StatusCode,
-    response::Json,
-};
+use axum::extract::{Path, State};
+use axum::http::{header, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::{Extension, Json};
+use common::{rfc3339, ApiResponse, AppError, RenderJobId, RenderStatus, UserId};
+use domain::entities::RenderJob;
 use serde::Serialize;
 use utoipa::ToSchema;
 
-use common::{ApiResponse, Result};
-use render::job::RenderJob;
+use super::parse_id;
+use super::projects::load_visible_project;
+use crate::error::{ApiError, ApiResult};
 use crate::state::AppState;
 
 #[derive(Debug, Serialize, ToSchema)]
 pub struct RenderJobResponse {
     pub id: String,
     pub project_id: String,
+    /// One of: Pending, Processing, Completed, Failed
     pub status: String,
+    /// Path of the rendered WAV, set once the job is completed
     pub asset_url: Option<String>,
     pub error_message: Option<String>,
     pub created_at: String,
@@ -24,13 +28,13 @@ pub struct RenderJobResponse {
 impl From<RenderJob> for RenderJobResponse {
     fn from(job: RenderJob) -> Self {
         Self {
-            id: job.id,
-            project_id: job.project_id.0.to_string(),
-            status: format!("{:?}", job.status),
+            id: job.id.to_string(),
+            project_id: job.project_id.to_string(),
+            status: job.status.as_str().to_string(),
             asset_url: job.asset_url,
             error_message: job.error_message,
-            created_at: job.created_at.to_string(),
-            completed_at: job.completed_at.map(|dt| dt.to_string()),
+            created_at: rfc3339(job.created_at),
+            completed_at: job.completed_at.map(rfc3339),
         }
     }
 }
@@ -45,32 +49,29 @@ impl From<RenderJob> for RenderJobResponse {
         (status = 202, description = "Render job started", body = RenderJobResponse),
         (status = 404, description = "Project not found"),
     ),
+    security(("bearer_auth" = [])),
     tag = "render"
 )]
 pub async fn start_render(
     State(state): State<AppState>,
     Path(project_id): Path<String>,
-) -> Result<Json<ApiResponse<RenderJobResponse>>, StatusCode> {
-    let project_id = uuid::Uuid::parse_str(&project_id)
-        .map_err(|_| StatusCode::BAD_REQUEST)?;
-    let project_id = common::ProjectId(project_id);
-    
-    // Verify project exists
-    state.project_repo.find_by_id(project_id).await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-        .ok_or(StatusCode::NOT_FOUND)?;
-    
-    // Start render job
-    let job_id = state.render_service.start_render(project_id).await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    
-    // Get the job details
-    let job = state.render_service.get_job(&job_id).await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-        .ok_or(StatusCode::NOT_FOUND)?;
-    
-    let response = RenderJobResponse::from(job);
-    Ok(Json(ApiResponse::new(response)))
+    Extension(user_id): Extension<UserId>,
+) -> Result<(StatusCode, Json<ApiResponse<RenderJobResponse>>), ApiError> {
+    let project = load_visible_project(&state, &project_id, Some(user_id)).await?;
+
+    let job = state.render_service.start_render(project.id).await?;
+
+    Ok((StatusCode::ACCEPTED, Json(ApiResponse::new(job.into()))))
+}
+
+async fn load_job(state: &AppState, raw_id: &str) -> Result<RenderJob, ApiError> {
+    let job_id = RenderJobId(parse_id(raw_id, "render job")?);
+    let job = state
+        .render_service
+        .get_job(job_id)
+        .await?
+        .ok_or_else(|| AppError::not_found("Render job"))?;
+    Ok(job)
 }
 
 #[utoipa::path(
@@ -88,11 +89,43 @@ pub async fn start_render(
 pub async fn get_render_job(
     State(state): State<AppState>,
     Path(job_id): Path<String>,
-) -> Result<Json<ApiResponse<RenderJobResponse>>, StatusCode> {
-    let job = state.render_service.get_job(&job_id).await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-        .ok_or(StatusCode::NOT_FOUND)?;
-    
-    let response = RenderJobResponse::from(job);
-    Ok(Json(ApiResponse::new(response)))
+) -> ApiResult<RenderJobResponse> {
+    let job = load_job(&state, &job_id).await?;
+    Ok(Json(ApiResponse::new(job.into())))
+}
+
+#[utoipa::path(
+    get,
+    path = "/render-jobs/{job_id}/audio",
+    params(
+        ("job_id" = String, Path, description = "Render job ID")
+    ),
+    responses(
+        (status = 200, description = "Rendered audio", content_type = "audio/wav", body = Vec<u8>),
+        (status = 404, description = "Render job not found or not completed yet"),
+    ),
+    tag = "render"
+)]
+pub async fn get_render_audio(
+    State(state): State<AppState>,
+    Path(job_id): Path<String>,
+) -> Result<Response, ApiError> {
+    let job = load_job(&state, &job_id).await?;
+    if job.status != RenderStatus::Completed {
+        return Err(AppError::not_found("Rendered audio").into());
+    }
+
+    let wav = state.render_service.get_audio(job.id).await?;
+
+    Ok((
+        [
+            (header::CONTENT_TYPE, "audio/wav".to_string()),
+            (
+                header::CONTENT_DISPOSITION,
+                format!("inline; filename=\"{}.wav\"", job.id),
+            ),
+        ],
+        wav,
+    )
+        .into_response())
 }

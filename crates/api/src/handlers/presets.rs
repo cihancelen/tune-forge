@@ -1,18 +1,20 @@
-use axum::{
-    extract::State,
-    http::StatusCode,
-    response::Json,
-};
+use axum::extract::{Path, Query, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::{Extension, Json};
+use common::{rfc3339, ApiResponse, AppError, PaginatedResponse, PresetId, UserId};
+use domain::builders::PresetBuilder;
+use domain::entities::Preset;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-use common::{ApiResponse, PaginatedResponse, Result, UserId};
-use domain::entities::Preset;
-use domain::builders::PresetBuilder;
-use crate::{
-    middleware::extract_user_id,
-    state::AppState,
-};
+use super::{parse_id, PageParams};
+use crate::error::{ApiError, ApiResult};
+use crate::middleware::user_from_headers;
+use crate::state::AppState;
+
+fn default_listed() -> bool {
+    true
+}
 
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct CreatePresetRequest {
@@ -20,6 +22,9 @@ pub struct CreatePresetRequest {
     pub category: String,
     pub data_json: serde_json::Value,
     pub price_cents: u32,
+    /// Whether the preset appears in the marketplace (default: true)
+    #[serde(default = "default_listed")]
+    pub is_listed: bool,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -28,23 +33,24 @@ pub struct PresetResponse {
     pub owner_id: String,
     pub name: String,
     pub category: String,
-    pub data_json: serde_json::Value,
+    /// The preset contents. Omitted for paid presets the caller has not bought.
+    pub data_json: Option<serde_json::Value>,
     pub price_cents: u32,
     pub is_listed: bool,
     pub created_at: String,
 }
 
-impl From<Preset> for PresetResponse {
-    fn from(preset: Preset) -> Self {
+impl PresetResponse {
+    fn new(preset: Preset, include_data: bool) -> Self {
         Self {
-            id: preset.id.0.to_string(),
-            owner_id: preset.owner_id.0.to_string(),
+            id: preset.id.to_string(),
+            owner_id: preset.owner_id.to_string(),
             name: preset.name,
             category: preset.category,
-            data_json: preset.data_json,
+            data_json: include_data.then_some(preset.data_json),
             price_cents: preset.price_cents,
             is_listed: preset.is_listed,
-            created_at: preset.created_at.to_string(),
+            created_at: rfc3339(preset.created_at),
         }
     }
 }
@@ -52,31 +58,71 @@ impl From<Preset> for PresetResponse {
 #[utoipa::path(
     get,
     path = "/presets",
+    params(PageParams),
     responses(
-        (status = 200, description = "Listed presets", body = PaginatedResponse<PresetResponse>),
+        (status = 200, description = "Paginated marketplace listing, newest first", body = [PresetResponse]),
     ),
     tag = "presets"
 )]
 pub async fn get_presets(
     State(state): State<AppState>,
-) -> Result<Json<ApiResponse<PaginatedResponse<PresetResponse>>>, StatusCode> {
-    let presets = state.preset_repo.find_listed(20, 0).await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    
-    let preset_responses: Vec<PresetResponse> = presets
+    Query(page): Query<PageParams>,
+) -> ApiResult<PaginatedResponse<PresetResponse>> {
+    let presets = state.preset_repo.find_listed(page.limit(), page.offset()).await?;
+    let total = state.preset_repo.count_listed().await?;
+
+    // The listing only reveals the contents of free presets.
+    let data = presets
         .into_iter()
-        .map(PresetResponse::from)
+        .map(|preset| {
+            let free = preset.price_cents == 0;
+            PresetResponse::new(preset, free)
+        })
         .collect();
-    
-    let response = PaginatedResponse {
-        data: preset_responses,
-        page: 1,
-        per_page: 20,
-        total: 0, // Would need a count query in real implementation
-        total_pages: 1,
-    };
-    
-    Ok(Json(ApiResponse::new(response)))
+
+    Ok(Json(ApiResponse::new(PaginatedResponse::new(
+        data,
+        page.page(),
+        page.per_page(),
+        total,
+    ))))
+}
+
+#[utoipa::path(
+    get,
+    path = "/presets/{id}",
+    params(
+        ("id" = String, Path, description = "Preset ID")
+    ),
+    responses(
+        (status = 200, description = "Preset details; includes data_json when the preset is free, owned or purchased by the caller", body = PresetResponse),
+        (status = 404, description = "Preset not found"),
+    ),
+    tag = "presets"
+)]
+pub async fn get_preset(
+    State(state): State<AppState>,
+    Path(preset_id): Path<String>,
+    headers: HeaderMap,
+) -> ApiResult<PresetResponse> {
+    let preset_id = PresetId(parse_id(&preset_id, "preset")?);
+    let viewer = user_from_headers(&state, &headers);
+
+    let preset = state
+        .preset_repo
+        .find_by_id(preset_id)
+        .await?
+        .filter(|preset| preset.is_listed || Some(preset.owner_id) == viewer)
+        .ok_or_else(|| AppError::not_found("Preset"))?;
+
+    let has_access = preset.price_cents == 0
+        || Some(preset.owner_id) == viewer
+        || match viewer {
+            Some(user_id) => state.purchase_repo.exists(user_id, preset.id).await?,
+            None => false,
+        };
+
+    Ok(Json(ApiResponse::new(PresetResponse::new(preset, has_access))))
 }
 
 #[utoipa::path(
@@ -87,36 +133,31 @@ pub async fn get_presets(
         (status = 201, description = "Preset created successfully", body = PresetResponse),
         (status = 400, description = "Validation error"),
     ),
+    security(("bearer_auth" = [])),
     tag = "presets"
 )]
 pub async fn create_preset(
     State(state): State<AppState>,
-    request: axum::extract::Request,
+    Extension(user_id): Extension<UserId>,
     Json(payload): Json<CreatePresetRequest>,
-) -> Result<Json<ApiResponse<PresetResponse>>, StatusCode> {
-    let user_id = extract_user_id(&request)
-        .ok_or(StatusCode::UNAUTHORIZED)?;
-    
-    // Validate input
-    domain::validators::validate_preset_name(&payload.name)
-        .map_err(|_| StatusCode::BAD_REQUEST)?;
-    domain::validators::validate_preset_category(&payload.category)
-        .map_err(|_| StatusCode::BAD_REQUEST)?;
-    
-    // Create preset using builder
+) -> Result<(StatusCode, Json<ApiResponse<PresetResponse>>), ApiError> {
+    domain::validators::validate_preset_name(&payload.name)?;
+    domain::validators::validate_preset_category(&payload.category)?;
+    if payload.price_cents > i32::MAX as u32 {
+        return Err(AppError::validation("Price is too large").into());
+    }
+
     let mut preset = PresetBuilder::new(payload.name, payload.category)
         .data_json(payload.data_json)
         .price_cents(payload.price_cents)
-        .build()
-        .map_err(|_| StatusCode::BAD_REQUEST)?;
-    
-    // Set owner
+        .is_listed(payload.is_listed)
+        .build()?;
     preset.owner_id = user_id;
-    
-    // Save to database
-    state.preset_repo.create(&preset).await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    
-    let response = PresetResponse::from(preset);
-    Ok(Json(ApiResponse::new(response)))
+
+    state.preset_repo.create(&preset).await?;
+
+    Ok((
+        StatusCode::CREATED,
+        Json(ApiResponse::new(PresetResponse::new(preset, true))),
+    ))
 }
