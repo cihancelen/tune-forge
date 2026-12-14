@@ -1,96 +1,116 @@
-use std::collections::HashMap;
 use std::sync::Arc;
-use tokio::sync::RwLock;
-use tokio::time::{sleep, Duration};
-use common::{AppError, Result, ProjectId};
-use crate::job::RenderJob;
 
-#[derive(Debug, Clone)]
+use common::{AppError, ProjectId, RenderJobId, Result};
+use domain::entities::RenderJob;
+use infra::{
+    AssetRepository, ClipRepository, ProjectRepository, RenderJobRepository, StorageService,
+    TrackRepository,
+};
+
+use crate::synth;
+
+/// Renders projects to WAV in the background. Jobs are stored in the database
+/// and the audio in object storage, so both survive an API restart.
+#[derive(Clone)]
 pub struct RenderService {
-    jobs: Arc<RwLock<HashMap<String, RenderJob>>>,
+    jobs: Arc<RenderJobRepository>,
+    projects: Arc<ProjectRepository>,
+    tracks: Arc<TrackRepository>,
+    clips: Arc<ClipRepository>,
+    assets: Arc<AssetRepository>,
+    storage: Arc<StorageService>,
+}
+
+fn storage_key(job_id: RenderJobId) -> String {
+    format!("renders/{job_id}.wav")
 }
 
 impl RenderService {
-    pub fn new() -> Self {
-        Self {
-            jobs: Arc::new(RwLock::new(HashMap::new())),
-        }
+    pub fn new(
+        jobs: Arc<RenderJobRepository>,
+        projects: Arc<ProjectRepository>,
+        tracks: Arc<TrackRepository>,
+        clips: Arc<ClipRepository>,
+        assets: Arc<AssetRepository>,
+        storage: Arc<StorageService>,
+    ) -> Self {
+        Self { jobs, projects, tracks, clips, assets, storage }
     }
-    
-    pub async fn start_render(&self, project_id: ProjectId) -> Result<String> {
-        let mut job = RenderJob::new(project_id);
-        let job_id = job.id.clone();
-        
-        // Store the job
-        {
-            let mut jobs = self.jobs.write().await;
-            jobs.insert(job_id.clone(), job);
+
+    /// Jobs left running by a previous process can never finish; fail them.
+    pub async fn recover_interrupted_jobs(&self) -> Result<()> {
+        let failed = self.jobs.fail_unfinished("Interrupted by a server restart").await?;
+        if failed > 0 {
+            tracing::warn!("Marked {failed} interrupted render job(s) as failed");
         }
-        
-        // Start the render process in the background
-        let jobs_clone = self.jobs.clone();
-        let job_id_clone = job_id.clone();
+        Ok(())
+    }
+
+    pub async fn start_render(&self, project_id: ProjectId) -> Result<RenderJob> {
+        let job = RenderJob::new(project_id);
+        self.jobs.create(&job).await?;
+
+        let service = self.clone();
+        let mut background_job = job.clone();
         tokio::spawn(async move {
-            Self::process_render(jobs_clone, job_id_clone).await;
+            match service.process(&mut background_job).await {
+                Ok(asset_url) => background_job.mark_completed(asset_url),
+                Err(e) => {
+                    tracing::warn!("Render job {} failed: {e}", background_job.id);
+                    let message = match e {
+                        AppError::Validation(message) => message,
+                        _ => "Rendering failed".to_string(),
+                    };
+                    background_job.mark_failed(message);
+                }
+            }
+            if let Err(e) = service.jobs.update(&background_job).await {
+                tracing::error!("Could not save render job {}: {e}", background_job.id);
+            }
         });
-        
-        Ok(job_id)
-    }
-    
-    pub async fn get_job(&self, job_id: &str) -> Result<Option<RenderJob>> {
-        let jobs = self.jobs.read().await;
-        Ok(jobs.get(job_id).cloned())
-    }
-    
-    async fn process_render(jobs: Arc<RwLock<HashMap<String, RenderJob>>>, job_id: String) {
-        // Simulate processing time (1-2 seconds)
-        let delay = Duration::from_millis(1000 + (rand::random::<u64>() % 1000));
-        sleep(delay).await;
-        
-        // Update job status
-        {
-            let mut jobs_guard = jobs.write().await;
-            if let Some(job) = jobs_guard.get_mut(&job_id) {
-                job.mark_processing();
-            }
-        }
-        
-        // Simulate more processing time
-        sleep(Duration::from_millis(500)).await;
-        
-        // Complete the job with a dummy URL
-        {
-            let mut jobs_guard = jobs.write().await;
-            if let Some(job) = jobs_guard.get_mut(&job_id) {
-                let dummy_url = format!("https://example.com/renders/{}.mp3", job_id);
-                job.mark_completed(dummy_url);
-            }
-        }
-    }
-}
 
-impl Default for RenderService {
-    fn default() -> Self {
-        Self::new()
+        Ok(job)
     }
-}
 
-// Mock rand implementation for the stub
-mod rand {
-    use std::collections::hash_map::DefaultHasher;
-    use std::hash::{Hash, Hasher};
-    use std::time::{SystemTime, UNIX_EPOCH};
-    
-    pub fn random<T>() -> T 
-    where
-        T: From<u64>,
-    {
-        let mut hasher = DefaultHasher::new();
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
-            .hash(&mut hasher);
-        T::from(hasher.finish())
+    async fn process(&self, job: &mut RenderJob) -> Result<String> {
+        job.mark_processing();
+        self.jobs.update(job).await?;
+
+        let project = self
+            .projects
+            .find_by_id(job.project_id)
+            .await?
+            .ok_or_else(|| AppError::not_found("project"))?;
+
+        let mut tracks = Vec::new();
+        for track in self.tracks.find_by_project_id(project.id).await? {
+            let clips = self.clips.find_by_track_id(track.id).await?;
+            tracks.push((track, clips));
+        }
+
+        // Synthesis is CPU-bound; keep it off the async workers.
+        let audio = tokio::task::spawn_blocking(move || synth::render_project(&project, &tracks))
+            .await
+            .map_err(|e| AppError::internal(format!("Render task panicked: {e}")))??;
+
+        self.storage
+            .upload_file(&storage_key(job.id), audio.wav, "audio/wav")
+            .await?;
+
+        let asset_url = format!("/render-jobs/{}/audio", job.id);
+        self.assets
+            .create(job.project_id, "audio", &asset_url, Some(audio.duration_secs.round() as i32))
+            .await?;
+
+        Ok(asset_url)
+    }
+
+    pub async fn get_job(&self, job_id: RenderJobId) -> Result<Option<RenderJob>> {
+        self.jobs.find_by_id(job_id).await
+    }
+
+    /// Returns the rendered WAV bytes of a completed job.
+    pub async fn get_audio(&self, job_id: RenderJobId) -> Result<Vec<u8>> {
+        self.storage.download_file(&storage_key(job_id)).await
     }
 }
