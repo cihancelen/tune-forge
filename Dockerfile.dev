@@ -1,31 +1,11 @@
-FROM rust:1.75-slim
+FROM rust:1.89-slim-bookworm
 
-# Install system dependencies
-RUN apt-get update && apt-get install -y \
-    pkg-config \
-    libssl-dev \
-    libpq-dev \
-    curl \
-    && rm -rf /var/lib/apt/lists/*
+# cargo-watch rebuilds and restarts the API when the source changes
+RUN cargo install cargo-watch --locked
 
-# Install cargo-watch for hot reload
-RUN cargo install cargo-watch
-
-# Create app directory
 WORKDIR /app
 
-# Copy manifests first for better caching
-COPY Cargo.toml Cargo.lock ./
-COPY crates/ ./crates/
-
-# Build dependencies
-RUN cargo build
-
-# Copy the rest of the source code
-COPY . .
-
-# Expose port
+# The source is mounted as a volume by docker-compose (see the api-dev service)
 EXPOSE 3000
 
-# Run with cargo watch for hot reload
-CMD ["cargo", "watch", "-x", "run"]
+CMD ["cargo", "watch", "-x", "run --bin api"]

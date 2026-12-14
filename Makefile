@@ -22,7 +22,7 @@ up: ## Start all services
 down: ## Stop all services
 	docker-compose down
 
-migrate: ## Run database migrations
+migrate: ## Run database migrations (the API also runs them on startup; needs sqlx-cli)
 	sqlx migrate run
 
 seed: ## Run seed data
@@ -49,11 +49,11 @@ minio-console: ## Open MinIO console
 api-docs: ## Open API documentation
 	@echo "API documentation available at: http://localhost:3000/docs"
 
-check: ## Run cargo check
-	cargo check
+check: ## Run cargo check --workspace --all-targets
+	cargo check --workspace --all-targets
 
 clippy: ## Run clippy
-	cargo clippy
+	cargo clippy --workspace --all-targets
 
 fmt: ## Format code
 	cargo fmt
