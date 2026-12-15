@@ -1,41 +1,29 @@
-use axum::{
-    extract::{Request, State},
-    http::{header::AUTHORIZATION, StatusCode},
-    middleware::Next,
-    response::Response,
-};
-use common::{AppError, Result, UserId};
+use axum::extract::{Request, State};
+use axum::http::{header::AUTHORIZATION, HeaderMap};
+use axum::middleware::Next;
+use axum::response::Response;
+use common::{AppError, UserId};
+
+use crate::error::ApiError;
 use crate::state::AppState;
 
+/// Returns the authenticated user when the request carries a valid bearer token.
+pub fn user_from_headers(state: &AppState, headers: &HeaderMap) -> Option<UserId> {
+    let token = headers.get(AUTHORIZATION)?.to_str().ok()?.strip_prefix("Bearer ")?;
+    state.auth_service.extract_user_id_from_token(token).ok()
+}
+
+/// Rejects requests without a valid bearer token and exposes the user id to
+/// handlers through `Extension<UserId>`.
 pub async fn auth_middleware(
     State(state): State<AppState>,
     mut request: Request,
     next: Next,
-) -> Result<Response, StatusCode> {
-    let auth_header = request
-        .headers()
-        .get(AUTHORIZATION)
-        .and_then(|header| header.to_str().ok());
-    
-    let token = match auth_header {
-        Some(header) if header.starts_with("Bearer ") => {
-            &header[7..] // Remove "Bearer " prefix
-        }
-        _ => {
-            return Err(StatusCode::UNAUTHORIZED);
-        }
-    };
-    
-    let user_id = state.auth_service
-        .extract_user_id_from_token(token)
-        .map_err(|_| StatusCode::UNAUTHORIZED)?;
-    
-    // Add user_id to request extensions
-    request.extensions_mut().insert(user_id);
-    
-    Ok(next.run(request).await)
-}
+) -> Result<Response, ApiError> {
+    let user_id = user_from_headers(&state, request.headers())
+        .ok_or_else(|| AppError::authentication("Missing or invalid bearer token"))?;
 
-pub fn extract_user_id(request: &Request) -> Option<UserId> {
-    request.extensions().get::<UserId>().cloned()
+    request.extensions_mut().insert(user_id);
+
+    Ok(next.run(request).await)
 }

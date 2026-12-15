@@ -10,9 +10,12 @@ sqlx = { workspace = true }
 jsonwebtoken = { workspace = true }
 argon2 = { workspace = true }
 aws-sdk-s3 = { workspace = true }
-stripe = { workspace = true }
+reqwest = { workspace = true }
+hmac = { workspace = true }
+sha2 = { workspace = true }
+hex = { workspace = true }
+serde_json = { workspace = true }
 uuid = { workspace = true }
 time = { workspace = true }
-anyhow = { workspace = true }
-thiserror = { workspace = true }
 tokio = { workspace = true }
+tracing = { workspace = true }

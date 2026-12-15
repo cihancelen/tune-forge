@@ -1,30 +1,41 @@
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
+use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
+use uuid::Uuid;
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct UserId(pub Uuid);
+macro_rules! id_type {
+    ($($name:ident),* $(,)?) => {
+        $(
+            #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
+            pub struct $name(pub Uuid);
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct ProjectId(pub Uuid);
+            impl $name {
+                pub fn new() -> Self {
+                    Self(Uuid::new_v4())
+                }
+            }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct TrackId(pub Uuid);
+            impl Default for $name {
+                fn default() -> Self {
+                    Self::new()
+                }
+            }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct ClipId(pub Uuid);
+            impl std::fmt::Display for $name {
+                fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                    self.0.fmt(f)
+                }
+            }
+        )*
+    };
+}
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct PresetId(pub Uuid);
+id_type!(UserId, ProjectId, TrackId, ClipId, PresetId, CommentId, AssetId, PurchaseId, RenderJobId);
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct CommentId(pub Uuid);
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct AssetId(pub Uuid);
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct PurchaseId(pub Uuid);
+/// Formats a timestamp as RFC 3339 for API responses.
+pub fn rfc3339(dt: OffsetDateTime) -> String {
+    dt.format(&Rfc3339).unwrap_or_else(|_| dt.to_string())
+}
 
 // JWT Claims
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -43,17 +54,11 @@ pub struct ApiResponse<T> {
 
 impl<T> ApiResponse<T> {
     pub fn new(data: T) -> Self {
-        Self {
-            data,
-            message: None,
-        }
+        Self { data, message: None }
     }
-    
+
     pub fn with_message(data: T, message: String) -> Self {
-        Self {
-            data,
-            message: Some(message),
-        }
+        Self { data, message: Some(message) }
     }
 }
 
@@ -66,8 +71,19 @@ pub struct PaginatedResponse<T> {
     pub total_pages: u32,
 }
 
+impl<T> PaginatedResponse<T> {
+    pub fn new(data: Vec<T>, page: u32, per_page: u32, total: u64) -> Self {
+        let total_pages = if per_page == 0 {
+            0
+        } else {
+            total.div_ceil(per_page as u64) as u32
+        };
+        Self { data, page, per_page, total, total_pages }
+    }
+}
+
 // Render job status
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 pub enum RenderStatus {
     Pending,
     Processing,
@@ -75,13 +91,23 @@ pub enum RenderStatus {
     Failed,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct RenderJob {
-    pub id: String,
-    pub project_id: ProjectId,
-    pub status: RenderStatus,
-    pub asset_url: Option<String>,
-    pub error_message: Option<String>,
-    pub created_at: OffsetDateTime,
-    pub completed_at: Option<OffsetDateTime>,
+impl RenderStatus {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Pending => "Pending",
+            Self::Processing => "Processing",
+            Self::Completed => "Completed",
+            Self::Failed => "Failed",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "Pending" => Some(Self::Pending),
+            "Processing" => Some(Self::Processing),
+            "Completed" => Some(Self::Completed),
+            "Failed" => Some(Self::Failed),
+            _ => None,
+        }
+    }
 }

@@ -1,4 +1,17 @@
-version: "3.8"
+x-api-environment: &api-environment
+  DATABASE_URL: postgres://postgres:password@db:5432/soundbuilder
+  JWT_SECRET: ${JWT_SECRET:-your-super-secret-jwt-key-change-in-production}
+  JWT_EXPIRY_HOURS: 24
+  MINIO_ENDPOINT: http://minio:9000
+  MINIO_ACCESS_KEY: minioadmin
+  MINIO_SECRET_KEY: minioadmin
+  MINIO_BUCKET: soundbuilder
+  STRIPE_SECRET_KEY: ${STRIPE_SECRET_KEY:-}
+  STRIPE_WEBHOOK_SECRET: ${STRIPE_WEBHOOK_SECRET:-}
+  STRIPE_CURRENCY: usd
+  SERVER_HOST: 0.0.0.0
+  SERVER_PORT: 3000
+  CORS_ORIGINS: http://localhost:3000,http://localhost:3001
 
 services:
   db:
@@ -18,7 +31,8 @@ services:
       retries: 5
 
   minio:
-    image: minio/minio:latest
+    # MinIO no longer publishes images on Docker Hub; this is a maintained build.
+    image: cgr.dev/chainguard/minio:latest
     command: server /data --console-address ":9001"
     environment:
       MINIO_ROOT_USER: minioadmin
@@ -29,10 +43,10 @@ services:
     volumes:
       - minio_data:/data
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
-      interval: 30s
-      timeout: 20s
-      retries: 3
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
 
   api:
     build:
@@ -40,56 +54,23 @@ services:
       dockerfile: Dockerfile
     ports:
       - "3000:3000"
-    environment:
-      DATABASE_URL: postgres://postgres:password@db:5432/soundbuilder
-      JWT_SECRET: your-super-secret-jwt-key-change-in-production
-      JWT_EXPIRY_HOURS: 24
-      MINIO_ENDPOINT: http://minio:9000
-      MINIO_ACCESS_KEY: minioadmin
-      MINIO_SECRET_KEY: minioadmin
-      MINIO_BUCKET: soundbuilder
-      STRIPE_SECRET_KEY: sk_test_your_stripe_secret_key
-      STRIPE_CURRENCY: usd
-      SERVER_HOST: 0.0.0.0
-      SERVER_PORT: 3000
-      CORS_ORIGINS: http://localhost:3000,http://localhost:3001
+    environment: *api-environment
     depends_on:
       db:
         condition: service_healthy
       minio:
         condition: service_healthy
-    volumes:
-      - ./migrations:/app/migrations
-    command: >
-      sh -c "
-        echo 'Waiting for database to be ready...' &&
-        sleep 5 &&
-        echo 'Running migrations...' &&
-        sqlx migrate run &&
-        echo 'Starting API server...' &&
-        cargo run --bin api
-      "
 
-  # Optional: Development with hot reload
+  # Development with hot reload: `docker-compose up api-dev`.
+  # It uses the same port as `api`, so it only starts when asked for by name.
   api-dev:
+    profiles: ["dev"]
     build:
       context: .
       dockerfile: Dockerfile.dev
     ports:
       - "3000:3000"
-    environment:
-      DATABASE_URL: postgres://postgres:password@db:5432/soundbuilder
-      JWT_SECRET: your-super-secret-jwt-key-change-in-production
-      JWT_EXPIRY_HOURS: 24
-      MINIO_ENDPOINT: http://minio:9000
-      MINIO_ACCESS_KEY: minioadmin
-      MINIO_SECRET_KEY: minioadmin
-      MINIO_BUCKET: soundbuilder
-      STRIPE_SECRET_KEY: sk_test_your_stripe_secret_key
-      STRIPE_CURRENCY: usd
-      SERVER_HOST: 0.0.0.0
-      SERVER_PORT: 3000
-      CORS_ORIGINS: http://localhost:3000,http://localhost:3001
+    environment: *api-environment
     depends_on:
       db:
         condition: service_healthy
@@ -98,9 +79,10 @@ services:
     volumes:
       - .:/app
       - cargo_cache:/usr/local/cargo/registry
-    command: cargo watch -x run
+      - cargo_target:/app/target
 
 volumes:
   postgres_data:
   minio_data:
   cargo_cache:
+  cargo_target:

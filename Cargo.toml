@@ -1,17 +1,18 @@
 [workspace]
 members = [
     "crates/api",
-    "crates/domain", 
+    "crates/domain",
     "crates/infra",
     "crates/render",
-    "crates/common"
+    "crates/common",
+    "seed",
 ]
 resolver = "2"
 
 [workspace.dependencies]
 # Web framework
 axum = "0.7"
-tower = "0.4"
+tower = { version = "0.4", features = ["util"] }
 tower-http = { version = "0.5", features = ["cors", "trace"] }
 tokio = { version = "1.0", features = ["full"] }
 
@@ -24,23 +25,24 @@ anyhow = "1.0"
 thiserror = "1.0"
 
 # Database
-sqlx = { version = "0.7", features = ["runtime-tokio-native-tls", "postgres", "uuid", "chrono", "json", "macros"] }
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "uuid", "time", "json", "migrate", "macros"] }
 
 # Authentication & Security
 jsonwebtoken = "9.0"
 argon2 = "0.5"
-time = { version = "0.3", features = ["serde"] }
+time = { version = "0.3", features = ["serde", "formatting"] }
+hmac = "0.12"
+sha2 = "0.10"
+hex = "0.4"
 
 # Storage
-aws-sdk-s3 = "1.0"
-tokio-util = "0.7"
+aws-sdk-s3 = { version = "~1.115", features = ["behavior-version-latest"] }
 
-# Payment
-stripe = "0.25"
+# HTTP client (Stripe API)
+reqwest = { version = "0.11", default-features = false, features = ["json", "rustls-tls"] }
 
 # Utilities
 uuid = { version = "1.0", features = ["v4", "serde"] }
-ulid = "1.0"
 
 # API Documentation
 utoipa = { version = "4.0", features = ["axum_extras"] }
@@ -48,14 +50,7 @@ utoipa-swagger-ui = { version = "6.0", features = ["axum"] }
 
 # Configuration
 dotenvy = "0.15"
-config = "0.14"
-
-# CLI
-clap = { version = "4.0", features = ["derive"] }
 
 # Logging
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-
-# Testing
-reqwest = { version = "0.11", features = ["json"] }

@@ -109,3 +109,15 @@ pub fn validate_preset_category(category: &str) -> Result<()> {
     
     Ok(())
 }
+
+pub fn validate_password(password: &str) -> Result<()> {
+    if password.chars().count() < 8 {
+        return Err(AppError::validation("Password must be at least 8 characters"));
+    }
+    
+    if password.len() > 128 {
+        return Err(AppError::validation("Password cannot exceed 128 characters"));
+    }
+    
+    Ok(())
+}

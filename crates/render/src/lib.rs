@@ -1,5 +1,6 @@
-pub mod service;
 pub mod job;
+pub mod service;
+pub mod synth;
 
-pub use service::*;
 pub use job::*;
+pub use service::*;
